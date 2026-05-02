@@ -174,23 +174,57 @@ class BasePortal(Screen):
             self.show_pay(t['name'])
 
     def show_pay(self, name):
-        c = BoxLayout(orientation='vertical', padding=dp(20), spacing=15);
+        # 1. Layout for the popup
+        c = BoxLayout(orientation='vertical', padding=dp(20), spacing=15)
         set_rounded_panel(c)
-        c.add_widget(
-            Label(text=f"[color=000000]Pay Rs.100 for 10 Credits\nfor [b]{name.upper()}[/b][/color]", markup=True,
-                  halign='center', font_size='16sp'))
-        self.txn = themed_input("Transaction ID");
+
+        c.add_widget(Label(text=f"[color=000000]Scan to Pay Rs.100\nfor [b]{name.upper()}[/b][/color]",
+                           markup=True, halign='center', font_size='16sp'))
+
+        # 2. Generate QR Code Image
+        # Replace 'YOUR_UPI_ID@okaxis' with your actual UPI ID
+        upi_data = "upi://pay?pa=YOUR_UPI_ID@okaxis&pn=MyTutorApp&am=100&cu=INR"
+        qr = qrcode.QRCode(version=1, box_size=10, border=2)
+        qr.add_data(upi_data)
+        qr.make(fit=True)
+        img = qr.make_image(fill_color="black", back_color="white")
+
+        # Convert PIL image to Kivy Texture
+        buffer = BytesIO()
+        img.save(buffer, format='PNG')
+        buffer.seek(0)
+        core_img = CoreImage(buffer, ext='png')
+        qr_widget = Image(texture=core_img.texture, size_hint_y=None, height=dp(200))
+        c.add_widget(qr_widget)
+
+        # 3. Transaction Input
+        self.txn = themed_input("Enter Transaction ID after paying")
         c.add_widget(self.txn)
+
+        # 4. Buttons
         btns = BoxLayout(size_hint_y=None, height=dp(50), spacing=10)
-        can = themed_button("Cancel", DANGER);
+        can = themed_button("Cancel", DANGER)
         paid = themed_button("I HAVE PAID", SUCCESS)
-        btns.add_widget(can);
-        btns.add_widget(paid);
+
+        btns.add_widget(can)
+        btns.add_widget(paid)
         c.add_widget(btns)
-        p = Popup(title="Buy Credits", content=c, size_hint=(0.9, 0.5))
-        paid.bind(on_press=lambda x: self.process_pay_req(p))
-        can.bind(on_press=p.dismiss);
+
+        p = Popup(title="Payment QR Code", content=c, size_hint=(0.9, 0.8))
+
+        paid.bind(on_press=lambda x: self.submit_payment(p))
+        can.bind(on_press=p.dismiss)
         p.open()
+
+    def submit_payment(self, popup_instance):
+        if len(self.txn.text.strip()) < 5:
+            show_popup("Error", "Please enter a valid Transaction ID")
+            return
+
+        db.query("INSERT INTO credit_purchases (user_email, amount, status) VALUES (?,100,?)",
+                 (self.user_email, self.txn.text))
+        popup_instance.dismiss()
+        show_popup("Success", "Payment details sent!\nAdmin will approve your credits soon.")
 
     def process_pay_req(self, popup):
         if not self.txn.text: return
@@ -516,41 +550,146 @@ class Login(Screen):
             show_popup("Error", "Invalid Login")
 
 
+from kivy.uix.screenmanager import Screen
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.label import Label
+from kivy.uix.textinput import TextInput
+from kivy.uix.togglebutton import ToggleButton
+from kivy.uix.button import Button
+from kivy.uix.popup import Popup
+from kivy.metrics import dp
+
+
 class Signup(Screen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        l = BoxLayout(orientation='vertical', padding=[dp(40), dp(20), dp(40), dp(40)], spacing=dp(15));
-        set_rounded_panel(l, BG, 0)
-        l.add_widget(Label(text="SIGN UP", font_size='24sp', bold=True, color=PRIMARY, size_hint_y=None, height=dp(80)))
-        self.e_in = themed_input("Email");
-        self.p_in = themed_input("Password", pwd=True);
-        self.r_in = themed_input("Referral Code")
-        rb = BoxLayout(size_hint_y=None, height=55, spacing=2)
-        self.s_btn = ToggleButton(text='Student', group='role', state='down', background_normal="", background_down="",
-                                  background_color=PRIMARY);
-        self.t_btn = ToggleButton(text='Tutor', group='role', background_normal="", background_down="",
-                                  background_color=PRIMARY);
-        rb.add_widget(self.s_btn);
-        rb.add_widget(self.t_btn)
-        for w in [self.e_in, self.p_in, rb, self.r_in]: l.add_widget(w)
-        b = themed_button("REGISTER", SUCCESS, 60);
-        b.bind(on_press=self.do_signup);
-        l.add_widget(b);
-        l.add_widget(Widget());
-        self.add_widget(l)
 
-    def do_signup(self, *args):
-        e, p = self.e_in.text.strip().lower(), self.p_in.text;
+        # Main Container
+        layout = BoxLayout(orientation='vertical', padding=40, spacing=15)
+
+        # 1. Background/Watermark Logic
+        self._set_watermark(layout)
+
+        # 2. Header
+        layout.add_widget(Label(
+            text="SIGN UP",
+            font_size=30,
+            bold=True,
+            color=TEXT if 'TEXT' in globals() else (1, 1, 1, 1)
+        ))
+
+        # 3. Input Fields
+        self.email = themed_input("Email")
+        self.pwd = TextInput(
+            hint_text="Password",
+            password=True,
+            multiline=False,
+            size_hint_y=None,
+            height=dp(45)
+        )
+
+        # 4. Role Selection (Toggle Buttons)
+        role_layout = BoxLayout(size_hint_y=None, height=dp(50), spacing=10)
+        self.s_btn = ToggleButton(text='Student', group='role', state='down')
+        self.t_btn = ToggleButton(text='Tutor', group='role')
+        role_layout.add_widget(self.s_btn)
+        role_layout.add_widget(self.t_btn)
+
+        # 5. Buttons
+        reg_btn = themed_button("REGISTER", SUCCESS, dp(50))
+        reg_btn.bind(on_press=self.do_signup)
+
+        back_btn = Button(
+            text="Back to Login",
+            background_color=(0, 0, 0, 0),
+            color=PRIMARY if 'PRIMARY' in globals() else (0.2, 0.6, 1, 1),
+            size_hint_y=None,
+            height=dp(40)
+        )
+        back_btn.bind(on_press=lambda x: setattr(self.manager, 'current', 'login'))
+
+        # 6. Status Message Label
+        self.msg = Label(
+            text="",
+            color=DANGER if 'DANGER' in globals() else (1, 0, 0, 1),
+            size_hint_y=None,
+            height=dp(28)
+        )
+
+        # Adding widgets to layout in order
+        layout.add_widget(self.email)
+        layout.add_widget(self.pwd)
+        layout.add_widget(role_layout)
+        layout.add_widget(reg_btn)
+        layout.add_widget(back_btn)
+        layout.add_widget(self.msg)
+
+        self.add_widget(layout)
+
+    def _set_watermark(self, layout):
+        """Internal helper to prevent NameErrors if external function is missing."""
+        try:
+            # Try to call the global function if it exists
+            if 'set_watermark' in globals():
+                set_watermark(layout)
+            else:
+                # Fallback: Add a simple background color or logo here if needed
+                print("Note: 'set_watermark' function not found, skipping background setup.")
+        except Exception as e:
+            print(f"Watermark error: {e}")
+
+    def do_signup(self, _instance):
+        from email_utils import send_verification_email_safe, generate_verification_code
+
         role = 'student' if self.s_btn.state == 'down' else 'tutor'
-        if not e or not p: return
-        code = generate_verification_code();
-        ref = e[:3].upper() + str(random.randint(100, 999))
-        if db.query("INSERT INTO users (email, password, role, verification_code, referral_code) VALUES (?,?,?,?,?)",
-                    (e, p, role, code, ref)):
-            send_verification_email_safe(e, code, lambda s: [setattr(self.manager, 'temp_email', e),
-                                                             setattr(self.manager, 'current',
-                                                                     'verify_email')] if s else show_popup("Error",
-                                                                                                           "Check Connection"))
+        email = self.email.text.strip()
+        password = self.pwd.text
+
+        if not (email and password):
+            self.msg.text = "Please fill all fields"
+            return
+
+        # Database Check
+        existing = db.query("SELECT email FROM users WHERE email=?", (email,), fetchone=True)
+        if existing:
+            self.msg.text = "Email already registered!"
+            return
+
+        verification_code = generate_verification_code()
+
+        # Database Insert (Initial)
+        ok = db.query(
+            "INSERT INTO users (email, password, role, is_verified, verification_code) VALUES (?, ?, ?, 0, ?)",
+            (email, password, role, verification_code)
+        )
+
+        if ok:
+            # Loading UI
+            content = BoxLayout(orientation='vertical', padding=20, spacing=10)
+            content.add_widget(Label(text="Sending verification email...", color=(1, 1, 1, 1)))
+            loading_popup = Popup(title="Please Wait", content=content, size_hint=(0.7, 0.3), auto_dismiss=False)
+            loading_popup.open()
+
+            def after_email_sent(success):
+                loading_popup.dismiss()
+                if success:
+                    # Pass data to Manager
+                    self.manager.temp_email = email
+                    self.manager.temp_role = role
+                    self.manager.temp_password = password
+
+                    self.manager.current = 'verify_email'
+                    self.msg.text = ""
+                else:
+                    # Rollback if email fails
+                    db.query("DELETE FROM users WHERE email=?", (email,))
+                    self.msg.text = "Email failed. Check your connection."
+                    self.pwd.text = ""  # Security: clear password
+
+            # Trigger Async Email
+            send_verification_email_safe(email, verification_code, after_email_sent)
+        else:
+            self.msg.text = "Database error. Please try again."
 
 
 class VerifyEmail(Screen):
