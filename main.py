@@ -160,18 +160,7 @@ class BasePortal(Screen):
 
     def update_credits(self):
         u = db.query("SELECT credits FROM users WHERE email=?", (self.user_email,), True)
-        if hasattr(self, 'c_lbl'):
-            val = u['credits'] if u else 0
-            self.c_lbl.text = f"{val}"
-
-    def get_qr_tex(self, upi="dir.rams@ybl"):
-        """Generates the QR texture for the popup."""
-        url = f"upi://pay?pa={upi}&pn=TutorApp&am=100&cu=INR"
-        qr = qrcode.make(url)
-        buf = BytesIO()
-        qr.save(buf, format='png')
-        buf.seek(0)
-        return CoreImage(buf, ext='png').texture
+        if hasattr(self, 'c_lbl'): self.c_lbl.text = f"{u['credits'] if u else 0}"
 
     def handle_req(self, t):
         u = db.query("SELECT credits FROM users WHERE email=?", (self.user_email,), True)
@@ -179,60 +168,83 @@ class BasePortal(Screen):
             db.query("UPDATE users SET credits = credits - 1 WHERE email=?", (self.user_email,))
             db.query("INSERT INTO credit_usage_log (user_email, target_name) VALUES (?,?)",
                      (self.user_email, t['name']))
-            show_popup("Success", f"[b]UNLOCKED[/b]\n\nName: {t['name'].upper()}\nPhone: {t.get('phone', 'N/A')}")
+            show_popup("Unlocked", f"[b]CONTACT INFO[/b]\nName: {t['name'].upper()}\nPhone: {t.get('phone', 'N/A')}");
             self.update_credits()
         else:
             self.show_pay(t['name'])
 
     def show_pay(self, name):
-        """THE FIX: Adds the QR image and the Purple SCAN button."""
-        c = BoxLayout(orientation='vertical', padding=dp(20), spacing=dp(10))
-        set_rounded_panel(c, (1, 1, 1, 1))  # Pure white background
-
-        # 1. Text Instructions
-        msg = f"[color=000000]Recharge for [b]{name.upper()}[/b]\n\nPay Rs.100 for 10 Credits\nUPI: [b]dir.rams@ybl[/b][/color]"
-        c.add_widget(Label(text=msg, markup=True, halign='center', color=(0, 0, 0, 1)))
-
-        # 2. QR CODE IMAGE
-        try:
-            qr_tex = self.get_qr_tex()
-            c.add_widget(Image(texture=qr_tex, size_hint_y=None, height=dp(180)))
-        except Exception as e:
-            print(f"QR Generation Error: {e}")
-
-        # 3. Transaction ID Input
-        self.txn_id_in = themed_input("Enter Transaction ID")
-        c.add_widget(self.txn_id_in)
-
-        # 4. BUTTONS (Cancel, Scan QR, I Have Paid)
+        c = BoxLayout(orientation='vertical', padding=dp(20), spacing=15);
+        set_rounded_panel(c)
+        c.add_widget(
+            Label(text=f"[color=000000]Pay Rs.100 for 10 Credits\nfor [b]{name.upper()}[/b][/color]", markup=True,
+                  halign='center', font_size='16sp'))
+        self.txn = themed_input("Transaction ID");
+        c.add_widget(self.txn)
         btns = BoxLayout(size_hint_y=None, height=dp(50), spacing=10)
-        can = themed_button("Cancel", DANGER)
-        scan = themed_button("Scan QR", PURPLE)  # Purple button for Scanner
+        can = themed_button("Cancel", DANGER);
         paid = themed_button("I HAVE PAID", SUCCESS)
-
         btns.add_widget(can);
-        btns.add_widget(scan);
-        btns.add_widget(paid)
+        btns.add_widget(paid);
         c.add_widget(btns)
-
-        # Use height=0.9 so the QR and Input don't get squashed
-        p = Popup(title="Buy Credits", content=c, size_hint=(0.95, 0.9))
-
-        # Bindings
-        can.bind(on_press=p.dismiss)
-        scan.bind(on_press=lambda x: [p.dismiss(), setattr(self.manager, 'current', 'qr_scanner')])
+        p = Popup(title="Buy Credits", content=c, size_hint=(0.9, 0.5))
         paid.bind(on_press=lambda x: self.process_pay_req(p))
-
+        can.bind(on_press=p.dismiss);
         p.open()
 
     def process_pay_req(self, popup):
-        if not self.txn_id_in.text.strip():
-            self.txn_id_in.hint_text = "TXN ID REQUIRED!"
-            return
+        if not self.txn.text: return
         db.query("INSERT INTO credit_purchases (user_email, amount, status) VALUES (?,100,?)",
-                 (self.user_email, self.txn_id_in.text))
-        popup.dismiss()
+                 (self.user_email, self.txn.text))
+        popup.dismiss();
         show_popup("Sent", "Admin will approve soon")
+
+    def show_messages(self):
+        c = BoxLayout(orientation='vertical', padding=15, spacing=10);
+        set_rounded_panel(c)
+        gl = GridLayout(cols=1, spacing=10, size_hint_y=None);
+        gl.bind(minimum_height=gl.setter('height'))
+        logs = db.query("SELECT * FROM credit_usage_log WHERE user_email=? ORDER BY date DESC", (self.user_email,))
+        if logs:
+            for l in logs:
+                row = BoxLayout(size_hint_y=None, height=dp(60), padding=5);
+                set_rounded_panel(row, (0.9, 1, 0.9, 1))
+                row.add_widget(Label(text=f"Unlocked: {l['target_name']}\nDate: {l['date'][:10]}", color=(0, 0, 0, 1)));
+                gl.add_widget(row)
+        else:
+            gl.add_widget(Label(text="No history found.", color=MUTED))
+        sc = ScrollView();
+        sc.add_widget(gl);
+        c.add_widget(sc)
+        btn = themed_button("CLOSE", DANGER, 45);
+        p = Popup(title="Unlocked Contacts", content=c, size_hint=(0.9, 0.8))
+        btn.bind(on_press=p.dismiss);
+        c.add_widget(btn);
+        p.open()
+
+    def show_offers(self, r):
+        c = BoxLayout(orientation='vertical', padding=15, spacing=10);
+        set_rounded_panel(c)
+        gl = GridLayout(cols=1, spacing=10, size_hint_y=None);
+        gl.bind(minimum_height=gl.setter('height'))
+        msgs = db.query("SELECT * FROM admin_broadcasts WHERE target_role=? ORDER BY created_at DESC", (r,))
+        if msgs:
+            for m in msgs:
+                row = BoxLayout(size_hint_y=None, height=dp(80), padding=10);
+                set_rounded_panel(row, (0.9, 0.9, 1, 1))
+                row.add_widget(Label(text=m['message_text'], color=(0, 0, 0, 1), text_size=(dp(250), None)));
+                gl.add_widget(row)
+        else:
+            gl.add_widget(Label(text="No announcements.", color=MUTED))
+        sc = ScrollView();
+        sc.add_widget(gl);
+        c.add_widget(sc)
+        btn = themed_button("CLOSE", DANGER, 45);
+        p = Popup(title="Admin Offers", content=c, size_hint=(0.9, 0.8))
+        btn.bind(on_press=p.dismiss);
+        c.add_widget(btn);
+        p.open()
+
 
 # ==========================================
 # 2. CHILD PORTALS
@@ -507,94 +519,38 @@ class Login(Screen):
 class Signup(Screen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        l = BoxLayout(orientation='vertical', padding=[dp(40), dp(20), dp(40), dp(40)], spacing=dp(15))
+        l = BoxLayout(orientation='vertical', padding=[dp(40), dp(20), dp(40), dp(40)], spacing=dp(15));
         set_rounded_panel(l, BG, 0)
-
-        # LARGE BOLD TITLE
-        l.add_widget(Label(text="SIGN UP", font_size='26sp', bold=True, color=PRIMARY, size_hint_y=None, height=dp(80)))
-
-        self.e_in = themed_input("Email")
-        self.p_in = themed_input("Password", pwd=True)
-        self.r_in = themed_input("Referral Code (Optional)")
-
-        # --- FIXED TOGGLE BOXES (Visual Feedback) ---
-        rb = BoxLayout(size_hint_y=None, height=dp(55), spacing=dp(5))
-
-        # Student Button
-        self.s_btn = ToggleButton(
-            text='Student', group='role', state='down',
-            background_normal="", background_down="",
-            background_color=PRIMARY, color=(1, 1, 1, 1), bold=True
-        )
-
-        # Tutor Button
-        self.t_btn = ToggleButton(
-            text='Tutor', group='role',
-            background_normal="", background_down="",
-            background_color=MUTED, color=(1, 1, 1, 1), bold=True
-        )
-
-        # Logic to swap colors when clicked
-        self.s_btn.bind(on_press=self.update_toggle_colors)
-        self.t_btn.bind(on_press=self.update_toggle_colors)
-
-        rb.add_widget(self.s_btn)
+        l.add_widget(Label(text="SIGN UP", font_size='24sp', bold=True, color=PRIMARY, size_hint_y=None, height=dp(80)))
+        self.e_in = themed_input("Email");
+        self.p_in = themed_input("Password", pwd=True);
+        self.r_in = themed_input("Referral Code")
+        rb = BoxLayout(size_hint_y=None, height=55, spacing=2)
+        self.s_btn = ToggleButton(text='Student', group='role', state='down', background_normal="", background_down="",
+                                  background_color=PRIMARY);
+        self.t_btn = ToggleButton(text='Tutor', group='role', background_normal="", background_down="",
+                                  background_color=PRIMARY);
+        rb.add_widget(self.s_btn);
         rb.add_widget(self.t_btn)
-
-        # Add everything to layout
         for w in [self.e_in, self.p_in, rb, self.r_in]: l.add_widget(w)
-
-        b = themed_button("REGISTER", SUCCESS, 60)
-        b.bind(on_press=self.do_signup)
-        l.add_widget(b)
-
-        l.add_widget(Widget())  # Pushes everything to top
+        b = themed_button("REGISTER", SUCCESS, 60);
+        b.bind(on_press=self.do_signup);
+        l.add_widget(b);
+        l.add_widget(Widget());
         self.add_widget(l)
 
-    def update_toggle_colors(self, instance):
-        """Changes button colors so you can see which one is selected."""
-        if self.s_btn.state == 'down':
-            self.s_btn.background_color = PRIMARY
-            self.t_btn.background_color = MUTED
-        else:
-            self.s_btn.background_color = MUTED
-            self.t_btn.background_color = PRIMARY
-
     def do_signup(self, *args):
-        e, p = self.e_in.text.strip().lower(), self.p_in.text
+        e, p = self.e_in.text.strip().lower(), self.p_in.text;
         role = 'student' if self.s_btn.state == 'down' else 'tutor'
-
-        if not e or not p:
-            show_popup("Error", "Please fill Email and Password")
-            return
-
-        # 1. CHECK IF EMAIL ALREADY EXISTS
-        existing = db.query("SELECT * FROM users WHERE email=?", (e,), True)
-        if existing:
-            show_popup("Account Exists", "This email is already registered. Please login or use another email.")
-            return
-
-        # 2. PROCEED IF EMAIL IS NEW
-        code = generate_verification_code()
+        if not e or not p: return
+        code = generate_verification_code();
         ref = e[:3].upper() + str(random.randint(100, 999))
-
-        success = db.query(
-            "INSERT INTO users (email, password, role, verification_code, referral_code) VALUES (?,?,?,?,?)",
-            (e, p, role, code, ref)
-        )
-
-        if success:
-            send_verification_email_safe(e, code, lambda s: self.on_mail(s, e))
-        else:
-            show_popup("Error", "Database error. Please try again.")
-
-    def on_mail(self, success, email):
-        if success:
-            self.manager.temp_email = email
-            self.manager.current = 'verify_email'
-            show_popup("Sent", "Check your email for the code.")
-        else:
-            show_popup("Error", "Could not send email. Check connection.")
+        if db.query("INSERT INTO users (email, password, role, verification_code, referral_code) VALUES (?,?,?,?,?)",
+                    (e, p, role, code, ref)):
+            send_verification_email_safe(e, code, lambda s: [setattr(self.manager, 'temp_email', e),
+                                                             setattr(self.manager, 'current',
+                                                                     'verify_email')] if s else show_popup("Error",
+                                                                                                           "Check Connection"))
 
 
 class VerifyEmail(Screen):
